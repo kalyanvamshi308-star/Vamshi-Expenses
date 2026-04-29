@@ -1,0 +1,430 @@
+import { useState, useEffect, useMemo } from "react";
+
+// ── Font & Style Injection ────────────────────────────────────────────────
+(() => {
+  if (!document.getElementById("xp-fonts")) {
+    const l = document.createElement("link");
+    l.id = "xp-fonts"; l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inconsolata:wght@400;600;700&display=swap";
+    document.head.appendChild(l);
+  }
+  if (!document.getElementById("xp-styles")) {
+    const s = document.createElement("style");
+    s.id = "xp-styles";
+    s.textContent = `
+      * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+      input[type=number] { -moz-appearance: textfield; }
+      input[type=number]::-webkit-outer-spin-button,
+      input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
+      ::-webkit-scrollbar { width: 0; background: transparent; }
+      @keyframes slideIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+      @keyframes flash  { 0%,100% { opacity:0; } 50% { opacity:1; } }
+      @keyframes popIn  { 0% { transform:scale(0.95); opacity:0; } 100% { transform:scale(1); opacity:1; } }
+      .xp-slide { animation: slideIn .18s ease; }
+      .xp-pop   { animation: popIn .15s ease; }
+    `;
+    document.head.appendChild(s);
+  }
+})();
+
+// ── Constants ─────────────────────────────────────────────────────────────
+const CATS = [
+  { id:"food",      label:"Food & Dining",   short:"Food",  icon:"🍛", color:"#FF6B35", light:"rgba(255,107,53,0.15)"  },
+  { id:"transport", label:"Transport",        short:"Travel",icon:"🚇", color:"#00D4AA", light:"rgba(0,212,170,0.15)"   },
+  { id:"bills",     label:"Bills & Utilities",short:"Bills", icon:"⚡", color:"#A78BFA", light:"rgba(167,139,250,0.15)" },
+];
+
+const SK_T = "rupee_txns_v1";
+const SK_C = "rupee_cfg_v1";
+const DEF_CFG = { totalBudget: 15000, limits: { food: 6000, transport: 4000, bills: 5000 } };
+
+// ── Utilities ─────────────────────────────────────────────────────────────
+const fmt      = (n) => "₹" + Number(n).toLocaleString("en-IN");
+const nowMonth = ()  => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`; };
+const mLabel   = (k) => { const [y,m] = k.split("-"); return new Date(+y,+m-1).toLocaleString("en-IN",{month:"long",year:"numeric"}); };
+const forMonth = (all, k) => all.filter(t => t.date.startsWith(k));
+
+// ── Root App ──────────────────────────────────────────────────────────────
+export default function App() {
+  const [tab,   setTab]   = useState("add");
+  const [txns,  setTxns]  = useState([]);
+  const [cfg,   setCfg]   = useState(DEF_CFG);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try { const r = await window.storage.get(SK_T); if (r) setTxns(JSON.parse(r.value)); } catch {}
+      try { const r = await window.storage.get(SK_C); if (r) setCfg(JSON.parse(r.value));  } catch {}
+      setReady(true);
+    })();
+  }, []);
+
+  const saveTxns = async (list) => {
+    setTxns(list);
+    try { await window.storage.set(SK_T, JSON.stringify(list)); } catch {}
+  };
+
+  const addTxn  = (t)  => saveTxns([{ ...t, id: Date.now(), date: new Date().toISOString() }, ...txns]);
+  const delTxn  = (id) => saveTxns(txns.filter(t => t.id !== id));
+  const saveCfg = async (c) => { setCfg(c); try { await window.storage.set(SK_C, JSON.stringify(c)); } catch {} };
+
+  const BG = {
+    width:"100%", maxWidth:420, margin:"0 auto", minHeight:"100vh",
+    background:"#0E1016",
+    backgroundImage:"radial-gradient(ellipse at 15% 0%,rgba(255,107,53,0.07) 0%,transparent 55%), radial-gradient(ellipse at 85% 100%,rgba(0,212,170,0.07) 0%,transparent 55%)",
+    fontFamily:"'Outfit',sans-serif", color:"#E8EAF0",
+    display:"flex", flexDirection:"column", position:"relative",
+  };
+
+  if (!ready) return (
+    <div style={{ ...BG, alignItems:"center", justifyContent:"center" }}>
+      <div style={{ fontSize:52 }}>💸</div>
+      <p style={{ marginTop:12, color:"#3A3D4A", fontSize:14 }}>Loading your wallet…</p>
+    </div>
+  );
+
+  return (
+    <div style={BG}>
+      <div style={{ flex:1, overflowY:"auto", paddingBottom:72 }}>
+        {tab==="add"  && <AddScreen  cats={CATS} txns={txns} cfg={cfg} onAdd={addTxn} />}
+        {tab==="dash" && <DashScreen cats={CATS} txns={txns} cfg={cfg} saveCfg={saveCfg} />}
+        {tab==="hist" && <HistScreen cats={CATS} txns={txns} onDelete={delTxn} />}
+      </div>
+      <BottomNav tab={tab} setTab={setTab} />
+    </div>
+  );
+}
+
+// ── Bottom Nav ────────────────────────────────────────────────────────────
+function BottomNav({ tab, setTab }) {
+  const items = [
+    { id:"add",  icon:"＋", label:"Add"       },
+    { id:"dash", icon:"◎",  label:"Dashboard" },
+    { id:"hist", icon:"≡",  label:"History"   },
+  ];
+  return (
+    <div style={{
+      position:"fixed", bottom:0, left:"50%", transform:"translateX(-50%)",
+      width:"100%", maxWidth:420, display:"flex",
+      background:"rgba(14,16,22,0.96)", backdropFilter:"blur(24px)",
+      borderTop:"1px solid #1A1D28", zIndex:200,
+    }}>
+      {items.map(item => {
+        const on = tab === item.id;
+        return (
+          <button key={item.id} onClick={() => setTab(item.id)} style={{
+            flex:1, padding:"10px 0 14px", border:"none", background:"none",
+            cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:3,
+            color: on ? "#FF6B35" : "#2E3140", transition:"color .15s",
+          }}>
+            <span style={{ fontSize:item.id==="add"?22:19, fontWeight:800, lineHeight:1 }}>{item.icon}</span>
+            <span style={{ fontSize:9, letterSpacing:"0.08em", textTransform:"uppercase", fontWeight:700 }}>{item.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Add Screen ────────────────────────────────────────────────────────────
+function AddScreen({ cats, txns, cfg, onAdd }) {
+  const [cat,    setCat]   = useState(cats[0].id);
+  const [amount, setAmount]= useState("");
+  const [note,   setNote]  = useState("");
+  const [flash,  setFlash] = useState(false);
+
+  const sel       = cats.find(c => c.id === cat);
+  const mTxns     = forMonth(txns, nowMonth());
+  const numVal    = parseFloat(amount) || 0;
+  const canAdd    = numVal > 0;
+
+  const warnings = cats.filter(c => {
+    const sp  = mTxns.filter(t => t.cat === c.id).reduce((s,t) => s + t.amount, 0);
+    const lim = cfg.limits[c.id] || 0;
+    return lim > 0 && sp / lim >= 0.8;
+  });
+
+  const handleAdd = () => {
+    if (!canAdd) return;
+    onAdd({ cat, amount: numVal, note: note.trim() });
+    setAmount(""); setNote("");
+    setFlash(true);
+    setTimeout(() => setFlash(false), 1100);
+  };
+
+  const bumpAmt = (q) => setAmount(String(numVal + q));
+
+  return (
+    <div>
+      {/* Header */}
+      <div style={{ padding:"24px 20px 10px", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+        <div>
+          <p style={{ margin:0, fontSize:11, color:"#3A3D4A", letterSpacing:"0.12em", textTransform:"uppercase" }}>Quick Log</p>
+          <h1 style={{ margin:"3px 0 0", fontSize:26, fontWeight:800 }}>Add Expense</h1>
+        </div>
+        <span style={{ fontSize:34 }}>💸</span>
+      </div>
+
+      {/* Warnings */}
+      {warnings.map(w => {
+        const sp  = mTxns.filter(t => t.cat === w.id).reduce((s,t) => s + t.amount, 0);
+        const pct = Math.round(sp / cfg.limits[w.id] * 100);
+        return (
+          <div key={w.id} style={{ margin:"0 16px 6px", padding:"9px 12px",
+            background:"rgba(255,107,53,0.1)", border:"1px solid rgba(255,107,53,0.28)",
+            borderRadius:10, display:"flex", alignItems:"center", gap:7 }}>
+            <span style={{ fontSize:14 }}>⚠️</span>
+            <span style={{ fontSize:12, color:"#FF9070", fontWeight:600 }}>
+              {w.icon} {w.short} hit {pct}% of your monthly limit
+            </span>
+          </div>
+        );
+      })}
+
+      {/* ── Step 1: Category ─────────────────────────────────────────── */}
+      <div style={{ padding:"14px 16px 0" }}>
+        <p style={{ margin:"0 0 8px", fontSize:11, color:"#3A3D4A", letterSpacing:"0.1em", textTransform:"uppercase" }}>
+          Step 1 — Category
+        </p>
+        <div style={{ display:"flex", gap:8 }}>
+          {cats.map(c => {
+            const on = cat === c.id;
+            return (
+              <button key={c.id} onClick={() => setCat(c.id)} style={{
+                flex:1, padding:"14px 6px",
+                background: on ? c.light : "#14171F",
+                border:`2px solid ${on ? c.color : "#1A1D28"}`,
+                borderRadius:14, cursor:"pointer",
+                display:"flex", flexDirection:"column", alignItems:"center", gap:5,
+                transition:"all .12s",
+                transform: on ? "scale(1.04)" : "scale(1)",
+                boxShadow: on ? `0 0 14px ${c.color}30` : "none",
+              }}>
+                <span style={{ fontSize:22 }}>{c.icon}</span>
+                <span style={{ fontSize:10, fontWeight:800, color: on ? c.color : "#3A3D4A",
+                  textAlign:"center", fontFamily:"'Outfit',sans-serif", letterSpacing:"0.04em" }}>
+                  {c.short}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ── Step 2: Amount ───────────────────────────────────────────── */}
+      <div style={{ margin:"12px 16px 0", background:"#14171F",
+        borderRadius:16, padding:"16px 16px 12px",
+        border:`1px solid ${flash ? sel.color+"70" : sel.color+"22"}`,
+        position:"relative", overflow:"hidden",
+        transition:"border .2s",
+        boxShadow: flash ? `0 0 24px ${sel.color}25` : "none",
+      }}>
+        {flash && (
+          <div style={{
+            position:"absolute", inset:0,
+            background:`linear-gradient(135deg,${sel.color}15,transparent)`,
+            pointerEvents:"none", animation:"flash .8s ease",
+          }}/>
+        )}
+        <p style={{ margin:"0 0 6px", fontSize:11, color:"#3A3D4A", letterSpacing:"0.1em", textTransform:"uppercase" }}>
+          Step 2 — Amount
+        </p>
+        <div style={{ display:"flex", alignItems:"baseline", gap:6 }}>
+          <span style={{ fontSize:28, color:"#3A3D4A", fontFamily:"'Inconsolata',monospace", fontWeight:700 }}>₹</span>
+          <input
+            type="number" inputMode="decimal" placeholder="0"
+            value={amount} onChange={e => setAmount(e.target.value)}
+            onKeyDown={e => e.key === "Enter" && handleAdd()}
+            autoFocus
+            style={{
+              flex:1, background:"none", border:"none", outline:"none",
+              fontSize:48, fontWeight:800, lineHeight:1,
+              color: flash ? sel.color : "#E8EAF0",
+              fontFamily:"'Inconsolata',monospace",
+              transition:"color .2s",
+            }}
+          />
+        </div>
+        {/* Quick bump buttons */}
+        <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginTop:10 }}>
+          {[50,100,200,500,1000,2000].map(q => (
+            <button key={q} onClick={() => bumpAmt(q)} style={{
+              padding:"5px 12px", background:"#0E1016", border:"1px solid #1A1D28",
+              borderRadius:20, color:"#666", fontSize:12, fontWeight:600,
+              cursor:"pointer", fontFamily:"'Outfit',sans-serif",
+            }}>+{q>=1000?`${q/1000}k`:q}</button>
+          ))}
+          {amount && (
+            <button onClick={() => setAmount("")} style={{
+              padding:"5px 10px", background:"rgba(255,59,48,0.1)",
+              border:"1px solid rgba(255,59,48,0.25)",
+              borderRadius:20, color:"#FF6B6B", fontSize:12,
+              cursor:"pointer", fontFamily:"'Outfit',sans-serif",
+            }}>✕ Clear</button>
+          )}
+        </div>
+      </div>
+
+      {/* Note */}
+      <div style={{ margin:"10px 16px 0" }}>
+        <input type="text" placeholder="📝  Note (optional)" maxLength={60}
+          value={note} onChange={e => setNote(e.target.value)}
+          style={{
+            width:"100%", background:"#14171F", border:"1px solid #1A1D28",
+            borderRadius:12, padding:"11px 14px",
+            color:"#E8EAF0", fontSize:14, fontFamily:"'Outfit',sans-serif", outline:"none",
+          }}
+        />
+      </div>
+
+      {/* ── Step 3: Submit ───────────────────────────────────────────── */}
+      <div style={{ margin:"12px 16px 0" }}>
+        <button onClick={handleAdd} disabled={!canAdd} style={{
+          width:"100%", padding:"17px",
+          background: flash ? "#00D4AA" : canAdd ? sel.color : "#14171F",
+          border:"none", borderRadius:14,
+          cursor: canAdd ? "pointer" : "not-allowed",
+          color: flash ? "#0E1016" : "#fff",
+          fontSize:16, fontWeight:800, fontFamily:"'Outfit',sans-serif",
+          transition:"background .22s, transform .1s, box-shadow .22s",
+          transform: flash ? "scale(0.97)" : "scale(1)",
+          boxShadow: canAdd && !flash ? `0 6px 22px ${sel.color}40` : "none",
+          letterSpacing:"0.02em",
+        }}>
+          {flash ? "✓  Logged!" : `Log  ${canAdd ? fmt(numVal) : "Expense"}`}
+        </button>
+        {canAdd && (
+          <p style={{ margin:"6px 0 0", textAlign:"center", fontSize:11, color:"#3A3D4A" }}>
+            Tap to log — {sel.icon} {sel.label}
+          </p>
+        )}
+      </div>
+
+      {/* Recent 3 */}
+      {txns.length > 0 && (
+        <div style={{ margin:"20px 16px 0" }}>
+          <p style={{ margin:"0 0 6px", fontSize:11, color:"#2E3140", letterSpacing:"0.1em", textTransform:"uppercase" }}>Recent</p>
+          {txns.slice(0,3).map(t => {
+            const c = cats.find(x => x.id === t.cat);
+            const d = new Date(t.date);
+            return (
+              <div key={t.id} style={{ display:"flex", alignItems:"center", gap:10, padding:"9px 0", borderBottom:"1px solid #14171F" }}>
+                <div style={{ width:34, height:34, borderRadius:10, background:c?.light,
+                  display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0 }}>{c?.icon}</div>
+                <div style={{ flex:1, minWidth:0 }}>
+                  <p style={{ margin:0, fontSize:13, fontWeight:600 }}>{c?.short}</p>
+                  <p style={{ margin:0, fontSize:11, color:"#3A3D4A" }}>
+                    {d.toLocaleDateString("en-IN",{day:"numeric",month:"short"})}
+                    {t.note ? ` · ${t.note}` : ""}
+                  </p>
+                </div>
+                <span style={{ fontFamily:"'Inconsolata',monospace", fontSize:14, fontWeight:800, color:c?.color }}>{fmt(t.amount)}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Dashboard Screen ──────────────────────────────────────────────────────
+function DashScreen({ cats, txns, cfg, saveCfg }) {
+  const [editMode, setEditMode] = useState(false);
+  const [draft,    setDraft]    = useState(cfg);
+
+  const cur    = nowMonth();
+  const mTxns  = forMonth(txns, cur);
+  const spent  = mTxns.reduce((s,t) => s + t.amount, 0);
+  const left   = cfg.totalBudget - spent;
+  const pct    = Math.min(100, (spent / cfg.totalBudget) * 100);
+
+  const catStats = cats.map(c => {
+    const s   = mTxns.filter(t => t.cat === c.id).reduce((acc,t) => acc + t.amount, 0);
+    const lim = cfg.limits[c.id] || 1;
+    const p   = Math.min(100, s / lim * 100);
+    return { ...c, spent: s, limit: lim, pct: p, warn: p >= 80 };
+  });
+
+  const top = [...catStats].sort((a,b) => b.spent - a.spent)[0];
+
+  const applyEdit = () => { saveCfg(draft); setEditMode(false); };
+  const editDraft = (key, val, isLimit) => {
+    if (isLimit) setDraft({ ...draft, limits: { ...draft.limits, [key]: val } });
+    else         setDraft({ ...draft, totalBudget: val });
+  };
+
+  const totalBarColor = pct >= 100 ? "#FF3B30" : pct >= 80 ? "#FF6B35" : "#00D4AA";
+
+  return (
+    <div>
+      {/* Header */}
+      <div style={{ padding:"24px 20px 16px", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+        <div>
+          <p style={{ margin:0, fontSize:11, color:"#3A3D4A", letterSpacing:"0.1em", textTransform:"uppercase" }}>{mLabel(cur)}</p>
+          <h1 style={{ margin:"3px 0 0", fontSize:26, fontWeight:800 }}>Dashboard</h1>
+        </div>
+        <button onClick={() => { setDraft({...cfg}); setEditMode(!editMode); }} style={{
+          background:"#14171F", border:"1px solid #1A1D28", borderRadius:10,
+          padding:"8px 13px", color: editMode ? "#FF6B35" : "#3A3D4A",
+          cursor:"pointer", fontSize:13, fontFamily:"'Outfit',sans-serif", fontWeight:600,
+        }}>{ editMode ? "✕ Close" : "⚙ Limits" }</button>
+      </div>
+
+      {/* Total Overview Card */}
+      <div style={{ margin:"0 16px 12px", background:"#14171F", border:"1px solid #1A1D28", borderRadius:16, padding:"18px 16px" }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-end", marginBottom:16 }}>
+          <div>
+            <p style={{ margin:0, fontSize:10, color:"#3A3D4A", letterSpacing:"0.12em" }}>SPENT THIS MONTH</p>
+            <p style={{ margin:"5px 0 0", fontSize:38, fontWeight:800,
+              fontFamily:"'Inconsolata',monospace", lineHeight:1,
+              color: pct >= 80 ? "#FF6B35" : "#E8EAF0" }}>{fmt(spent)}</p>
+          </div>
+          <div style={{ textAlign:"right" }}>
+            <p style={{ margin:0, fontSize:10, color:"#3A3D4A", letterSpacing:"0.12em" }}>REMAINING</p>
+            <p style={{ margin:"5px 0 0", fontSize:22, fontWeight:800,
+              fontFamily:"'Inconsolata',monospace",
+              color: left < 0 ? "#FF3B30" : "#00D4AA" }}>
+              {left < 0 ? "-" : ""}{fmt(Math.abs(left))}
+            </p>
+          </div>
+        </div>
+
+        {/* Progress */}
+        <div style={{ height:7, background:"#0E1016", borderRadius:4, overflow:"hidden", marginBottom:7 }}>
+          <div style={{
+            height:"100%", borderRadius:4, transition:"width .6s ease",
+            width:`${pct}%`, background: totalBarColor,
+          }}/>
+        </div>
+        <div style={{ display:"flex", justifyContent:"space-between" }}>
+          <span style={{ fontSize:11, color:"#3A3D4A" }}>Budget: {fmt(cfg.totalBudget)}</span>
+          <span style={{ fontSize:11, color: pct >= 80 ? "#FF9070" : "#3A3D4A" }}>{Math.round(pct)}% used</span>
+        </div>
+
+        {/* Top category pill */}
+        {top && top.spent > 0 && (
+          <div style={{ marginTop:12, padding:"8px 12px", background:"#0E1016", borderRadius:10,
+            display:"flex", alignItems:"center", gap:6 }}>
+            <span style={{ fontSize:12, color:"#3A3D4A" }}>Biggest spend:</span>
+            <span style={{ fontSize:12, color: top.color, fontWeight:700 }}>{top.icon} {top.label}</span>
+            <span style={{ fontSize:12, color:"#3A3D4A", marginLeft:"auto",
+              fontFamily:"'Inconsolata',monospace", fontWeight:700 }}>{fmt(top.spent)}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Edit Limits Panel */}
+      {editMode && (
+        <div style={{ margin:"0 16px 12px", background:"#14171F", border:"1px solid #1A1D28", borderRadius:16, padding:16 }} className="xp-slide">
+          <p style={{ margin:"0 0 14px", fontSize:12, fontWeight:700, color:"#3A3D4A", letterSpacing:"0.08em", textTransform:"uppercase" }}>
+            Edit Limits
+          </p>
+          {/* Total */}
+          <div style={{ marginBottom:12 }}>
+            <label style={{ fontSize:12, color:"#aaa", fontWeight:600 }}>💼 Total Monthly Budget</label>
+            <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:5 }}>
+              <span style={{ fontFamily:"'Inconsolata',monospace", color:"#3A3D4A", fontSize:15 }}>₹</span>
+              <input type="number" value={draft.totalBudget}
+                onChange={e => editDraft("totalBudget", +e.target.value, false)}
+                style={{ flex:1, background:"#0E1016", border:"1px solid #1A1D28", bo
